@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, orientation=landscape">
+    <title>PUBG 2D Mobile - Phaser 3</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #000;
+            overflow: hidden;
+            user-select: none;
+        }
+        canvas {
+            display: block;
+            margin: 0 auto;
+        }
+    </style>
+    <!-- Nhúng thư viện Game 2D Phaser 3 -->
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+</head>
+<body>
+
+<script>
+// Cấu hình Game tối ưu cho màn hình ngang điện thoại
+const config = {
+    type: Phaser.AUTO,
+    width: 800,
+    height: 450,
+    scale: {
+        mode: Phaser.Scale.FIT,
+        autoCenter: Phaser.Scale.CENTER_BOTH
+    },
+    physics: {
+        default: 'arcade',
+        arcade: { debug: false }
+    },
+    scene: {
+        preload: preload,
+        create: create,
+        update: update
+    }
+};
+
+const game = new Phaser.Game(config);
+
+// Khai báo các biến trong game
+let player;
+let bullets;
+let enemies;
+let score = 0;
+let scoreText;
+let hp = 100;
+let hpText;
+let lastFired = 0;
+
+// Các biến phục vụ điều khiển cảm ứng (Joystick)
+let joystickBase;
+let joystickThumb;
+let isDragging = false;
+let moveDirection = { x: 0, y: 0 };
+let fireButton;
+let isFiring = false;
+
+function preload() {
+    // Vẽ trực tiếp các vật thể bằng Code (Không cần nạp file ảnh bên ngoài)
+    // Tạo hình nhân vật (Hình tròn màu xanh)
+    let playerCanvas = this.make.graphics({ x: 0, y: 0, add: false });
+    playerCanvas.fillStyle(0x00ff00);
+    playerCanvas.fillCircle(16, 16, 16);
+    playerCanvas.fillStyle(0xffffff); // Vẽ nòng súng hướng về phía trước
+    playerCanvas.fillRect(16, 12, 16, 8);
+    playerCanvas.generateTexture('player', 32, 32);
+
+    // Tạo hình đạn (Màu vàng)
+    let bulletCanvas = this.make.graphics({ x: 0, y: 0, add: false });
+    bulletCanvas.fillStyle(0xffff00);
+    bulletCanvas.fillRect(0, 0, 8, 4);
+    bulletCanvas.generateTexture('bullet', 8, 4);
+
+    // Tạo hình kẻ địch (Màu đỏ)
+    let enemyCanvas = this.make.graphics({ x: 0, y: 0, add: false });
+    enemyCanvas.fillStyle(0xff0000);
+    enemyCanvas.fillCircle(16, 16, 16);
+    enemyCanvas.generateTexture('enemy', 32, 32);
+}
+
+function create() {
+    // 1. Tạo thế giới và giới hạn bản đồ (Rộng hơn màn hình)
+    this.physics.world.setBounds(0, 0, 1600, 1200);
+
+    // Vẽ nền đất dạng lưới ô vuông
+    let grid = this.add.grid(800, 600, 1600, 1200, 40, 40, 0x2e8b57, 1, 0x3cb371);
+
+    // 2. Tạo Người chơi (Player)
+    player = this.physics.add.sprite(400, 225, 'player');
+    player.setCollideWorldBounds(true);
+
+    // Camera di chuyển theo nhân vật giống PUBG
+    this.cameras.main.startFollow(player, true, 0.05, 0.05);
+    this.cameras.main.setBounds(0, 0, 1600, 1200);
+
+    // 3. Nhóm đạn và nhóm kẻ địch
+    bullets = this.physics.add.group({ defaultKey: 'bullet', maxSize: 50 });
+    enemies = this.physics.add.group();
+
+    // Tự động sinh ra quái vật sau mỗi 1.5 giây
+    this.time.addEvent({
+        delay: 1500,
+        callback: spawnEnemy,
+        callbackScope: this,
+        loop: true
+    });
+
+    // 4. Xử lý va chạm (Collisions)
+    // Đạn bắn trúng kẻ địch
+    this.physics.add.overlap(bullets, enemies, (bullet, enemy) => {
+        bullet.destroy();
+        enemy.destroy();
+        score += 10;
+        scoreText.setText('SCORE: ' + score);
+    });
+
+    // Kẻ địch cắn người chơi
+    this.physics.add.overlap(player, enemies, (player, enemy) => {
+        enemy.destroy();
+        hp -= 20;
+        hpText.setText('HP: ' + hp + '%');
+        if (hp <= 0) {
+            this.physics.pause();
+            player.setTint(0xff0000);
+            alert("GAME OVER! Điểm của bạn: " + score);
+            window.location.reload();
+        }
+    });
+
+    // 5. HIỂN THỊ GIAO DIỆN (UI) - Cố định trên màn hình camera
+    scoreText = this.add.text(20, 20, 'SCORE: 0', { fontSize: '20px', fill: '#fff', fontStyle: 'bold' }).setScrollFactor(0);
+    hpText = this.add.text(20, 50, 'HP: 100%', { fontSize: '20px', fill: '#ff0000', fontStyle: 'bold' }).setScrollFactor(0);
+
+    // 6. THIẾT LẬP ĐIỀU KHIỂN CẢM ỨNG CHO IPHONE (UI NÚT BẤM)
+    setupMobileControls(this);
+}
+
+function update(time) {
+    // 1. Di chuyển nhân vật dựa theo Joystick ảo
+    const speed = 200;
+    player.setVelocityX(moveDirection.x * speed);
+    player.setVelocityY(moveDirection.y * speed);
+
+    // 2. Quay mặt nhân vật theo hướng di chuyển hoặc hướng bắn
+    if (moveDirection.x !== 0 || moveDirection.y !== 0) {
+        player.rotation = Math.atan2(moveDirection.y, moveDirection.x);
+    }
+
+    // 3. Xử lý tự động đuổi theo của kẻ địch
+    enemies.getChildren().forEach((enemy) => {
+        this.physics.moveToObject(enemy, player, 80); // Tốc độ quái vật chạy = 80
+        enemy.rotation = Math.atan2(player.y - enemy.y, player.x - enemy.x);
+    });
+
+    // 4. Xử lý bấm nút BẮN SÚNG liên tục
+    if (isFiring && time > lastFired) {
+        let bullet = bullets.get(player.x, player.y);
+        if (bullet) {
+            bullet.setActive(true).setVisible(true);
+            // Bắn đạn theo hướng nhân vật đang nhìn
+            this.physics.velocityFromRotation(player.rotation, 400, bullet.body.velocity);
+            lastFired = time + 200; // Tốc độ xả đạn (mili-giây giữa các viên)
+        }
+    }
+}
+
+// Hàm sinh kẻ địch ngẫu nhiên rìa màn hình người chơi
+function spawnEnemy() {
+    let x = (Math.random() > 0.5) ? player.x + 500 : player.x - 500;
+    let y = (Math.random() > 0.5) ? player.y + 300 : player.y - 300;
+    
+    // Giới hạn trong map
+    x = Phaser.Math.Clamp(x, 50, 1550);
+    y = Phaser.Math.Clamp(y, 50, 1150);
+
+    let enemy = enemies.create(x, y, 'enemy');
+    enemy.setCollideWorldBounds(true);
+}
+
+// XÂY DỰNG HỆ THỐNG ĐIỀU KHIỂN JOYSTICK TRÊN DI ĐỘNG
+function setupMobileControls(scene) {
+    // Vị trí tâm Joystick bên góc trái phía dưới màn hình
+    const jX = 100;
+    const jY = 350;
+
+    // Vẽ vòng tròn nền Joystick
+    joystickBase = scene.add.graphics().setScrollFactor(0);
+    joystickBase.fillStyle(0xffffff, 0.2);
+    joystickBase.fillCircle(jX, jY, 60);
+    joystickBase.lineStyle(2, 0xffffff, 0.5);
+    joystickBase.strokeCircle(jX, jY, 60);
+
+    // Vẽ nút di chuyển nhỏ ở giữa (Thumb)
+    joystickThumb = scene.add.graphics().setScrollFactor(0);
+    joystickThumb.fillStyle(0xffffff, 0.8);
+    joystickThumb.fillCircle(jX, jY, 25);
+
+    // Thiết lập vùng tương tác cảm ứng cho Joystick
+    let touchZone = scene.add.circle(jX, jY, 80).setInteractive().setScrollFactor(0);
+
+    touchZone.on('pointerdown', (pointer) => { isDragging = true; });
+    
+    scene.input.on('pointermove', (pointer) => {
+        if (!isDragging) return;
+
+        // Tính khoảng cách từ điểm chạm tới tâm Joystick
+        let dist = Phaser.Math.Distance.Between(jX, jY, pointer.x, pointer.y);
+        let angle = Phaser.Math.Angle.Between(jX, jY, pointer.x, pointer.y);
+
+        if (dist > 60) dist = 60; // Không cho nút trượt ra ngoài vòng tròn to
+
+        // Cập nhật vị trí nút nhỏ theo tay vuốt
+        joystickThumb.clear();
+        joystickThumb.fillStyle(0xffffff, 0.8);
+        joystickThumb.fillCircle(jX + Math.cos(angle) * dist, jY + Math.sin(angle) * dist, 25);
+
+        // Trả về tỷ lệ hướng di chuyển (từ -1 đến 1)
+        moveDirection.x = Math.cos(angle) * (dist / 60);
+        moveDirection.y = Math.sin(angle) * (dist / 60);
+    });
+
+    // Khi buông tay, đưa Joystick về vị trí trung tâm (dừng di chuyển)
+    scene.input.on('pointerup', (pointer) => {
+        if (pointer.x < 400) { // Chỉ áp dụng thả bên nửa màn hình trái
+            isDragging = false;
+            joystickThumb.clear();
+            joystickThumb.fillStyle(0xffffff, 0.8);
+            joystickThumb.fillCircle(jX, jY, 25);
+            moveDirection = { x: 0, y: 0 };
+        }
+    });
+
+    // TẠO NÚT BẮN (Bên phải màn hình)
+    fireButton = scene.add.graphics().setScrollFactor(0);
+    fireButton.fillStyle(0xff0000, 0.6);
+    fireButton.fillCircle(700, 350, 40);
+    fireButton.lineStyle(3, 0xffffff, 0.8);
+    fireButton.strokeCircle(700, 350, 40);
+    
+    scene.add.text(678, 340, 'FIRE', { fontSize: '16px', fill: '#fff', fontStyle: 'bold' }).setScrollFactor(0);
+
+    let fireZone = scene.add.circle(700, 350, 40).setInteractive().setScrollFactor(0);
+    
+    fireZone.on('pointerdown', () => { isFiring = true; fireButton.alpha = 0.5; });
+    fireZone.on('pointerup', () => { isFiring = false; fireButton.alpha = 1; });
+    fireZone.on('pointerout', () => { isFiring = false; fireButton.alpha = 1; });
+}
+</script>
+
+</body>
+</html>
